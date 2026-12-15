@@ -1,0 +1,257 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Mao</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#202a44;font-family:Segoe UI,Arial,sans-serif}
+#panel{position:fixed;left:0;right:0;bottom:0;padding:12px;background:linear-gradient(transparent,rgba(10,15,35,.88) 35%);display:flex;flex-direction:column;gap:8px;align-items:center}
+#log{width:min(720px,100%);max-height:28vh;overflow-y:auto;color:#fff;font-size:15px;line-height:1.4}
+.k{color:#9fc4ff}
+.m{color:#fff}
+#baris{width:min(720px,100%);display:flex;gap:8px}
+#teks{flex:1;padding:10px 12px;border-radius:10px;border:1px solid #4a5a8a;background:rgba(255,255,255,.12);color:#fff;font-size:15px;outline:none}
+button{padding:10px 14px;border-radius:10px;border:0;background:#4f7cff;color:#fff;font-size:15px;cursor:pointer}
+button.rec{background:#e5484d}
+#status{color:#b8c4e6;font-size:13px;min-height:16px}
+</style>
+<script type="importmap">
+{"imports":{
+"three":"https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/",
+"three/examples/jsm/":"https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/",
+"@pixiv/three-vrm":"https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3/lib/three-vrm.module.min.js"
+}}
+</script>
+</head>
+<body>
+<div id="panel">
+  <div id="log"></div>
+  <div id="status">Memuat Mao 3D...</div>
+  <div id="baris">
+    <input id="teks" placeholder="Ketik pesan lalu Enter..." autocomplete="off">
+    <button id="mic">Mic</button>
+    <button id="kirim">Kirim</button>
+  </div>
+</div>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
+
+const logEl = document.getElementById("log");
+const statusEl = document.getElementById("status");
+const teksEl = document.getElementById("teks");
+const micBtn = document.getElementById("mic");
+const kirimBtn = document.getElementById("kirim");
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setSize(innerWidth, innerHeight);
+document.body.insertBefore(renderer.domElement, document.body.firstChild);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x202a44);
+const camera = new THREE.PerspectiveCamera(28, innerWidth / innerHeight, 0.1, 20);
+camera.position.set(0, 1.2, 2.2);
+camera.lookAt(0, 1.05, 0);
+const sinar = new THREE.DirectionalLight(0xffffff, 2.2);
+sinar.position.set(1, 1.5, 2);
+scene.add(sinar);
+scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+
+let vrm = null;
+const loader = new GLTFLoader();
+loader.register((p) => new VRMLoaderPlugin(p));
+loader.load(
+  "mao.vrm",
+  (gltf) => {
+    vrm = gltf.userData.vrm;
+    VRMUtils.rotateVRM0(vrm);
+    scene.add(vrm.scene);
+    const h = vrm.humanoid;
+    h.getNormalizedBoneNode("leftUpperArm").rotation.z = -1.2;
+    h.getNormalizedBoneNode("rightUpperArm").rotation.z = 1.2;
+    statusEl.textContent = "";
+  },
+  undefined,
+  (err) => { statusEl.textContent = "Gagal memuat mao.vrm: " + err; }
+);
+
+let e = "neutral";
+let bicara = false;
+let lvl = 0;
+let analyser = null;
+let dataAudio = null;
+let ctx = null;
+let sibuk = false;
+
+function pastikanCtx() {
+  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+  if (ctx.state === "suspended") ctx.resume();
+}
+
+function tambah(siapa, isi) {
+  const d = document.createElement("div");
+  d.className = siapa === "Mao" ? "m" : "k";
+  d.textContent = siapa + ": " + isi;
+  logEl.appendChild(d);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+function putar(b64) {
+  return new Promise((selesai) => {
+    const bin = atob(b64);
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([arr], { type: "audio/mpeg" }));
+    const a = new Audio(url);
+    try {
+      if (ctx && ctx.state === "running") {
+        const src = ctx.createMediaElementSource(a);
+        analyser = ctx.createAnalyser();
+        analyser.fftSize = 512;
+        dataAudio = new Uint8Array(analyser.fftSize);
+        src.connect(analyser);
+        analyser.connect(ctx.destination);
+      }
+    } catch (_) { analyser = null; }
+    const habis = () => {
+      bicara = false;
+      analyser = null;
+      setTimeout(() => { e = "neutral"; }, 2500);
+      URL.revokeObjectURL(url);
+      selesai();
+    };
+    a.onplay = () => { bicara = true; };
+    a.onended = habis;
+    a.onerror = habis;
+    a.play().catch(habis);
+  });
+}
+
+async function kirim(teks) {
+  if (sibuk || !teks) return;
+  sibuk = true;
+  tambah("Kamu", teks);
+  statusEl.textContent = "Mao lagi mikir...";
+  pastikanCtx();
+  try {
+    const r = await fetch("/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: teks })
+    });
+    const d = await r.json();
+    if (d.error) {
+      statusEl.textContent = "Error: " + d.error;
+    } else {
+      tambah("Mao", d.text);
+      e = d.emosi || "neutral";
+      statusEl.textContent = "";
+      if (d.audio) await putar(d.audio);
+      else setTimeout(() => { e = "neutral"; }, 4000);
+    }
+  } catch (x) {
+    statusEl.textContent = "Gagal: " + x;
+  }
+  sibuk = false;
+}
+
+let rec = null;
+let potongan = [];
+async function toggleMic() {
+  pastikanCtx();
+  if (rec) { rec.stop(); return; }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (x) {
+    statusEl.textContent = "Mic tidak bisa dipakai: " + x;
+    return;
+  }
+  potongan = [];
+  const r = new MediaRecorder(stream);
+  rec = r;
+  r.ondataavailable = (ev) => potongan.push(ev.data);
+  r.onstop = async () => {
+    stream.getTracks().forEach((t) => t.stop());
+    const blob = new Blob(potongan, { type: r.mimeType });
+    rec = null;
+    micBtn.textContent = "Mic";
+    micBtn.classList.remove("rec");
+    statusEl.textContent = "Mao lagi dengerin...";
+    try {
+      const res = await fetch("/listen", { method: "POST", body: blob });
+      const d = await res.json();
+      if (d.error) statusEl.textContent = "Error: " + d.error;
+      else if (d.text) { statusEl.textContent = ""; kirim(d.text); }
+      else statusEl.textContent = "(tidak terdengar apa-apa, coba lagi)";
+    } catch (x) {
+      statusEl.textContent = "Gagal: " + x;
+    }
+  };
+  r.start();
+  micBtn.textContent = "Stop";
+  micBtn.classList.add("rec");
+  statusEl.textContent = "Merekam... bicara, lalu klik Stop.";
+}
+
+micBtn.addEventListener("click", toggleMic);
+kirimBtn.addEventListener("click", () => { const t = teksEl.value.trim(); teksEl.value = ""; kirim(t); });
+teksEl.addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter") { const t = teksEl.value.trim(); teksEl.value = ""; kirim(t); }
+});
+
+const PETA = { neutral: null, joy: "happy", smirk: "relaxed", sad: "sad", angry: "angry", surprised: "surprised" };
+const NAMA = ["happy", "relaxed", "sad", "angry", "surprised"];
+const clock = new THREE.Clock();
+let blinkAt = 2;
+let blinkT = -1;
+let mulut = 0;
+
+function tick() {
+  requestAnimationFrame(tick);
+  const dt = clock.getDelta();
+  const t = clock.elapsedTime;
+  if (analyser) {
+    analyser.getByteTimeDomainData(dataAudio);
+    let s = 0;
+    for (const v of dataAudio) { const x = (v - 128) / 128; s += x * x; }
+    lvl = Math.sqrt(s / dataAudio.length);
+  } else {
+    lvl = 0;
+  }
+  if (vrm) {
+    const em = vrm.expressionManager;
+    const target = PETA[e] || null;
+    for (const n of NAMA) {
+      const cur = em.getValue(n) || 0;
+      const goal = n === target ? 1 : 0;
+      em.setValue(n, cur + (goal - cur) * Math.min(1, dt * 8));
+    }
+    const goalMulut = bicara ? Math.min(0.9, 0.12 + lvl * 3 + 0.12 * Math.abs(Math.sin(t * 10))) : 0;
+    mulut += (goalMulut - mulut) * Math.min(1, dt * 18);
+    em.setValue("aa", mulut);
+    if (t > blinkAt) { blinkT = t; blinkAt = t + 2 + Math.random() * 3; }
+    const bk = blinkT > 0 && t - blinkT < 0.15 ? Math.sin(((t - blinkT) / 0.15) * Math.PI) : 0;
+    em.setValue("blink", bk);
+    const h = vrm.humanoid;
+    const kepala = h.getNormalizedBoneNode("head");
+    if (kepala) kepala.rotation.y = Math.sin(t * 0.5) * 0.05;
+    const badan = h.getNormalizedBoneNode("spine");
+    if (badan) badan.rotation.z = Math.sin(t * 0.8) * 0.01;
+    vrm.update(dt);
+  }
+  renderer.render(scene, camera);
+}
+tick();
+
+addEventListener("resize", () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
