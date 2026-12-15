@@ -1,0 +1,30 @@
+﻿<script>
+async function kirimPesanAman(url, payload) {
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+
+    const rawText = await res.text();
+
+    if (!res.ok) {
+      return `Server merespons (${res.status}): ${rawText || "Tanpa isi pesan"}`;
+    }
+
+    if (!rawText || !rawText.trim()) {
+      return "Balasan dari server kosong.";
+    }
+
+    try {
+      const data = JSON.parse(rawText);
+      return data.reply ?? data.message ?? data.response ?? data.text ?? JSON.stringify(data);
+    } catch {
+      return rawText.trim();
+    }
+  } catch (err) {
+    return `Koneksi gagal: ${err.message}`;
+  }
+}
+</script>
